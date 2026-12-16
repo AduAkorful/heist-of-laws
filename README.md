@@ -48,7 +48,7 @@ WASD move · Shift run · Space jump · mouse look (click to capture) · wheel z
 - content is locked: Day 5 is art, sound and the speed pass
 
 ## Day 5 status (art, sound, speed)
-- sound: fully procedural Web Audio (no files): ambience, per-law take/give, relic chime, steps, jump/land, alarm siren, caught, fall, win; M mutes; pauses with the menu
+- sound (since replaced by an original score and recorded effects, see CREDITS.md): ambience, per-law take/give, relic chime, steps, jump/land, alarm siren, caught, fall, win; M mutes; pauses with the menu
 - art: law-coloured screen pulse on take/give, glowing doorway frames, tinted ceiling lamps, drifting dust, title-screen camera drift, softer cones (front faces only, fade near camera)
 - speed: adaptive resolution (down to 0.55) then bloom off as a last resort; simulation costs ~0.3 ms/step; ~75-150 draw calls
 - verified: real pointer lock, mouse-look, LMB take, Esc/unlock pause, 1080p / 1366x768 / 1024x600 / 2560x1080 / 800x500, subfolder hosting, 9000-step random soak with no NaN/escape

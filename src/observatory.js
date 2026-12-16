@@ -1,84 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildSky } from './sky.js';
 
 /* The floating observatory: a nebula sky all around, the vault's long walls opened into brass-ribbed
    windows, a glass ceiling you can walk on upside-down, distant floating spires, and one hanging law
    machine per room. Purely visual: colliders and layout are untouched. */
-
-const SKY_R = 110;
-
-const NOISE = /* glsl */ `
-float h3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }
-float fbm(vec3 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * n3(p); p = p * 2.03 + 3.1; a *= 0.5; } return s; }
-`;
-
-/** the sky: violet-and-teal nebula above, a glowing cloud sea far below, stars, and a ringed planet */
-export function skyMaterial() {
-  return new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { uTime: { value: 0 } },
-    vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
-    fragmentShader: `uniform float uTime; varying vec3 vDir;
-${NOISE}
-void main() {
-  vec3 d = normalize(vDir);
-  float up = d.y;
-  // base gradient: deep indigo overhead, violet at the horizon, ember-lit cloud sea below
-  vec3 col = mix(vec3(0.05, 0.03, 0.12), vec3(0.012, 0.01, 0.04), smoothstep(0.0, 0.9, up));
-  col = mix(col, vec3(0.16, 0.06, 0.2), exp(-abs(up) * 7.0) * 0.8);
-  // nebula: two coloured layers of warped fbm
-  vec3 q = d * 2.2 + vec3(0.0, 0.0, uTime * 0.004);
-  float w = fbm(q + fbm(q * 1.7) * 1.4);
-  float band = exp(-pow((d.y - 0.25 + d.x * 0.35) * 2.4, 2.0));
-  col += vec3(0.42, 0.12, 0.55) * smoothstep(0.45, 0.9, w) * band * 0.9;
-  col += vec3(0.05, 0.38, 0.5) * smoothstep(0.55, 0.95, fbm(q * 1.3 + 7.0)) * band * 0.6;
-  col += vec3(0.9, 0.45, 0.2) * pow(smoothstep(0.6, 1.0, w), 3.0) * band * 0.5;
-  // stars
-  vec3 sp = d * 260.0; vec3 c = floor(sp); float s = h3(c);
-  float star = step(0.985, s) * smoothstep(0.5, 0.0, length(fract(sp) - 0.5)) * (0.6 + 0.4 * sin(uTime * 2.0 + s * 90.0));
-  col += vec3(1.0, 0.95, 0.9) * star * smoothstep(-0.1, 0.15, up) * 1.6;
-  // the cloud sea far below, lit from beneath
-  if (up < 0.0) {
-    vec2 uv = d.xz / max(-up, 0.04);
-    float cl = fbm(vec3(uv * 0.55, uTime * 0.01));
-    vec3 sea = mix(vec3(0.08, 0.03, 0.12), vec3(0.75, 0.32, 0.42), smoothstep(0.35, 0.85, cl));
-    col = mix(col, sea, smoothstep(0.0, -0.18, up) * 0.9);
-  }
-  // a ringed planet low in the sky
-  vec3 pc = normalize(vec3(-0.55, 0.22, -0.8)); float pr = 0.16;
-  float dd = acos(clamp(dot(d, pc), -1.0, 1.0));
-  vec3 pu = normalize(cross(pc, vec3(0,1,0))), pv = cross(pu, pc);
-  vec2 pl = vec2(dot(d - pc, pu), dot(d - pc, pv));
-  float rl = length(vec2(pl.x, pl.y * 3.2 + pl.x * 0.9));
-  float ring = smoothstep(0.02, 0.0, abs(rl - 0.27)) * 0.6 + smoothstep(0.012, 0.0, abs(rl - 0.31)) * 0.4;
-  bool front = (pl.y * 3.2 + pl.x * 0.9) < 0.0;
-  if (dd < pr) {
-    float lit = clamp(dot(normalize(vec3(pl / pr, sqrt(max(0.0, 1.0 - dot(pl, pl) / (pr * pr))))), normalize(vec3(0.7, 0.5, 0.5))), 0.0, 1.0);
-    vec3 pcol = mix(vec3(0.25, 0.1, 0.25), vec3(0.95, 0.72, 0.55), n3(vec3(pl.y * 40.0, 0.0, 1.0)) * 0.5 + 0.3);
-    col = pcol * (0.08 + lit * 0.9);
-    if (front) col += vec3(1.0, 0.8, 0.6) * ring * 0.8;
-  } else {
-    col += vec3(1.0, 0.8, 0.6) * ring * 0.8;
-    col += vec3(0.8, 0.5, 0.7) * exp(-(dd - pr) * 22.0) * 0.35; // atmosphere halo
-  }
-  gl_FragColor = vec4(col, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`,
-  });
-}
-
-export function buildSky(scene) {
-  const mat = skyMaterial();
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(SKY_R, 48, 24), mat);
-  sky.frustumCulled = false; sky.renderOrder = -10;
-  sky.onBeforeRender = (r, s, cam) => { sky.position.copy(cam.position); sky.updateMatrixWorld(); };
-  scene.add(sky);
-  return sky;
-}
 
 const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 const nonIdx = (g) => (g.index ? g.toNonIndexed() : g);
@@ -95,7 +21,15 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
 
   const brass = new THREE.MeshStandardMaterial({ color: 0xc99a4a, metalness: 1, roughness: 0.32, envMapIntensity: 1.3 });
   const darkBrass = new THREE.MeshStandardMaterial({ color: 0x5a4024, metalness: 1, roughness: 0.45 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x9fb6ff, metalness: 0.9, roughness: 0.04, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 2.2 });
+  // window glass covers half the screen, so it is a few instructions of sheen and not a full PBR surface
+  const glass = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    vertexShader: 'varying vec3 vP; varying vec3 vN; void main() { vP = (modelMatrix * vec4(position, 1.0)).xyz; vN = mat3(modelMatrix) * normal; gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0); }',
+    fragmentShader: `varying vec3 vP, vN; void main() {
+      vec3 v = normalize(cameraPosition - vP); float f = pow(1.0 - abs(dot(v, vN)), 3.0);
+      vec3 q = vP + cameraPosition * 0.35; float s = smoothstep(0.8, 1.0, sin(dot(q, vec3(0.9, 1.25, 0.8)))) + smoothstep(0.93, 1.0, sin(dot(q, vec3(2.1, 2.9, 1.9)))) * 0.6;
+      gl_FragColor = vec4(vec3(0.16, 0.2, 0.42) * f * 0.5 + vec3(0.5, 0.6, 1.0) * s * (0.018 + f * 0.07), 1.0); }`,
+  });
 
   // --- the long walls become windows: mullions, transoms, arched heads and a glass skin ---
   const frame = [], heads = [];
@@ -137,7 +71,7 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
   add(merge([...frame, ...heads, ...lat]), brass);
 
   // --- outside: the observatory's underside and distant floating spires ---
-  const rock = new THREE.MeshStandardMaterial({ color: 0x2a2236, roughness: 0.9, flatShading: true });
+  const rock = new THREE.MeshStandardMaterial({ color: 0x2c2440, roughness: 0.9, flatShading: true });
   const spireGeo = [];
   const rnd = mulberry(7);
   const islands = [[-70, -8, -30, 9], [62, -14, -10, 7], [-48, -22, 40, 6], [80, 4, -70, 11], [-90, 10, -95, 13], [30, -30, 60, 8], [5, -18, -125, 10]];
@@ -158,28 +92,12 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
   // the vault's own hull below the floor line: a brass keel seen through the low windows
   add(merge([box(2 * X + 3, 2.5, L + 3, 0, -2.4, zm), new THREE.ConeGeometry(X * 0.9, 14, 8).rotateX(Math.PI).translate(0, -10, zm)]), darkBrass);
 
-  // --- the bulkheads between rooms: brass-engraved star charts glowing faintly on both faces ---
-  {
-    const tex = starChartTexture();
-    const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(0xffc98a).multiplyScalar(0.85), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: true });
-    const parts = [];
-    for (const z of dividers) {
-      const [hx, w] = z === vent ? [6.8, 10.4] : [7.5, 9];
-      for (const sx of [-1, 1]) for (const f of [-1, 1]) {
-        const g = new THREE.PlaneGeometry(w - 0.6, w - 0.6);
-        const uv = g.attributes.uv; if (sx < 0) for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
-        if (f < 0) g.rotateY(Math.PI);
-        g.translate(sx * hx, H * 0.5 + 0.3, z + f * 0.43); parts.push(g);
-      }
-    }
-    const m = new THREE.Mesh(merge(parts), mat); m.renderOrder = 2; scene.add(m);
-  }
-
   // --- one law machine hanging in each room ---
-  const machines = [];
+  const machines = [], groups = [];
   const glow = (c, k = 2) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k) });
   rooms.forEach((r, i) => {
-    const zc = (r.z0 + r.z1) / 2, g = new THREE.Group(); g.position.set(0, 7.9, zc); scene.add(g);
+    const zc = (r.z0 + r.z1) / 2, g = new THREE.Group(); g.position.set(0, 7.9, zc); g.scale.setScalar(1.35);
+    const holder = new THREE.Group(); holder.add(g); scene.add(holder); groups.push(holder);
     const col = accents[i];
     if (i === 0) { // Lantern Gallery: a great sight lens that sweeps its beam
       const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, 0.13, 10, 40), brass);
@@ -242,7 +160,7 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
     } else { // Broken Wing: a shattered window, shards drifting out into the sky
       const shardMat = new THREE.MeshStandardMaterial({ color: 0xb6c8ff, metalness: 0.9, roughness: 0.05, transparent: true, opacity: 0.4, side: THREE.DoubleSide, emissive: col, emissiveIntensity: 0.15 });
       const r2 = mulberry(31), NS = 22, shards = [];
-      const inst = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(0.4), shardMat, NS); inst.frustumCulled = false; scene.add(inst);
+      const inst = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(0.4), shardMat, NS); inst.frustumCulled = false; holder.add(inst);
       for (let k = 0; k < NS; k++) shards.push({ base: new THREE.Vector3(X + 0.5 + r2() * 5, 1 + r2() * 7, zc + (r2() - 0.5) * 12), sc: 0.5 + r2() * 0.9, sp: 0.3 + r2(), ph: r2() * 6 });
       const o = new THREE.Object3D();
       // a torn brass frame where the window used to be
@@ -256,7 +174,7 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
 
   const state = machines.map(() => ({ d: [0, 0, 0], prev: 0, kick: 0 }));
   return {
-    sky,
+    sky, groups,
     /** miss[room] = [gravity, solidity, sight] counts of laws currently stolen from that room */
     update(t, miss = []) {
       const dt = Math.min(0.05, Math.max(0, t - (this._t ?? t))); this._t = t;
@@ -265,7 +183,7 @@ export function buildObservatory(b, { X, H, Z0, Z5, dividers, vent, rooms, accen
         const c = miss[i] || [0, 0, 0], s = state[i], tot = c[0] + c[1] + c[2];
         if (tot > s.prev) s.kick = 1; s.prev = tot; s.kick = Math.max(0, s.kick - dt * 2.5);
         for (let l = 0; l < 3; l++) s.d[l] += ((c[l] ? Math.min(1, 0.4 + c[l] * 0.3) : 0) - s.d[l]) * Math.min(1, dt * 2.2);
-        m(t, s.d, s.kick, dt);
+        if (groups[i].visible) m(t, s.d, s.kick, dt);
       });
     },
   };
@@ -278,34 +196,3 @@ function jitter(g, amt, rnd) {
   g.computeVertexNormals();
 }
 function mulberry(a) { return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-
-/** an engraved celestial chart: concentric rings, a degree scale, a zodiac band and constellations */
-function starChartTexture(size = 1024) {
-  const c = document.createElement('canvas'); c.width = c.height = size;
-  const x = c.getContext('2d'), m = size / 2, rnd = mulberry(99);
-  x.strokeStyle = '#fff'; x.fillStyle = '#fff'; x.lineCap = 'round';
-  const ring = (r, w, a = 1) => { x.globalAlpha = a; x.lineWidth = w; x.beginPath(); x.arc(m, m, r, 0, Math.PI * 2); x.stroke(); };
-  ring(m * 0.96, 6, 0.9); ring(m * 0.92, 2, 0.7); ring(m * 0.78, 2, 0.6); ring(m * 0.5, 1.5, 0.45); ring(m * 0.2, 2, 0.6);
-  for (let i = 0; i < 360; i += 2) { // degree ticks
-    const a = (i / 180) * Math.PI, l = i % 30 === 0 ? 0.08 : i % 10 === 0 ? 0.045 : 0.025;
-    x.globalAlpha = 0.8; x.lineWidth = i % 30 === 0 ? 3 : 1.5; x.beginPath();
-    x.moveTo(m + Math.cos(a) * m * 0.92, m + Math.sin(a) * m * 0.92); x.lineTo(m + Math.cos(a) * m * (0.92 - l), m + Math.sin(a) * m * (0.92 - l)); x.stroke();
-  }
-  for (let i = 0; i < 12; i++) { // zodiac spokes and little sigils
-    const a = (i / 6) * Math.PI; x.globalAlpha = 0.35; x.lineWidth = 1.5; x.beginPath();
-    x.moveTo(m + Math.cos(a) * m * 0.2, m + Math.sin(a) * m * 0.2); x.lineTo(m + Math.cos(a) * m * 0.78, m + Math.sin(a) * m * 0.78); x.stroke();
-    const sa = a + Math.PI / 12, sr = m * 0.85; x.globalAlpha = 0.8; x.lineWidth = 2.5; x.beginPath();
-    x.arc(m + Math.cos(sa) * sr, m + Math.sin(sa) * sr, m * 0.025, 0, Math.PI * (1 + (i % 3) * 0.5)); x.stroke();
-  }
-  // tilted ecliptic
-  x.save(); x.translate(m, m); x.rotate(0.4); x.scale(1, 0.42); x.globalAlpha = 0.5; x.lineWidth = 3; x.beginPath(); x.arc(0, 0, m * 0.7, 0, Math.PI * 2); x.restore(); x.stroke();
-  // constellations: small clusters of stars joined by lines
-  for (let k = 0; k < 9; k++) {
-    const a = rnd() * Math.PI * 2, r = m * (0.25 + rnd() * 0.48), cx = m + Math.cos(a) * r, cy = m + Math.sin(a) * r, pts = [];
-    for (let j = 0; j < 4 + Math.floor(rnd() * 4); j++) pts.push([cx + (rnd() - 0.5) * m * 0.26, cy + (rnd() - 0.5) * m * 0.26]);
-    x.globalAlpha = 0.45; x.lineWidth = 1.5; x.beginPath(); pts.forEach(([px, py], j) => (j ? x.lineTo(px, py) : x.moveTo(px, py))); x.stroke();
-    x.globalAlpha = 1; for (const [px, py] of pts) { x.beginPath(); x.arc(px, py, 2 + rnd() * 4, 0, Math.PI * 2); x.fill(); }
-  }
-  for (let k = 0; k < 220; k++) { const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * m * 0.9; x.globalAlpha = 0.3 + rnd() * 0.5; x.beginPath(); x.arc(m + Math.cos(a) * r, m + Math.sin(a) * r, 0.8 + rnd() * 1.6, 0, Math.PI * 2); x.fill(); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
-}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getTextures, tiled, glyphTexture } from './textures.js';
+import { getTextures, tiled } from './textures.js';
+import { PALETTE } from './atmosphere.js';
 import { boxUV } from './models.js';
 
 /* Purely decorative architecture for the vault. Everything is merged by material so the
@@ -46,30 +47,11 @@ export function buildDecor(b, { X, H, Z0, Z5, dividers, doorways = dividers, roo
 
   const prep = (list) => mergeGeometries(list.map((g) => (g.index ? g.toNonIndexed() : g)), false);
   const brassMat = new THREE.MeshStandardMaterial({ ...tiled(TX.brass, 1, 1), color: 0xd8aa52, metalness: 1, roughness: 1, envMapIntensity: 1.2 });
-  const marbleMat = new THREE.MeshStandardMaterial({ ...tiled(TX.marble, 1, 1), color: 0xe8e2d6, roughness: 1, envMapIntensity: 0.9 });
+  const marbleMat = new THREE.MeshStandardMaterial({ ...tiled(TX.marble, 1, 1), color: 0x6c6484, roughness: 1, envMapIntensity: 0.9 });
   const add = (geo, mat, shadow = true) => { const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.castShadow = shadow; scene.add(m); return m; };
   add(boxUV(prep(brassParts), 0.6), brassMat, false);
-  add(boxUV(prep(marbleParts), 0.35), marbleMat, true);
+  add(boxUV(prep(marbleParts), 0.35), marbleMat, false);
   add(prep(bulbParts), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffd9a0).multiplyScalar(2.2) }), false);
-
-  // glowing law glyph murals: each room advertises its law on both long walls
-  const glyphs = ['sight', 'solidity', 'gravity', ['solidity', 'sight'], 'core'];
-  const texCache = {};
-  rooms.forEach((r, i) => {
-    const zc = (r.z0 + r.z1) / 2, col = new THREE.Color(accents[i]);
-    const kinds = Array.isArray(glyphs[i]) ? glyphs[i] : [glyphs[i], glyphs[i]];
-    [-1, 1].forEach((s, k) => {
-      const kind = kinds[k];
-      const tex = texCache[kind] || (texCache[kind] = glyphTexture(kind, '#ffffff'));
-      const mat = new THREE.MeshBasicMaterial({ map: tex, color: col.clone().multiplyScalar(1.4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), mat);
-      m.position.set(s * (X - 0.04), 6.6, zc + 3); m.rotation.y = -s * Math.PI / 2; scene.add(m);
-    });
-  });
-  { // the Core's sigil above the platform on the back wall
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 5.5), new THREE.MeshBasicMaterial({ map: glyphTexture('core', '#ffffff', 512), color: new THREE.Color(0xfff0c8).multiplyScalar(1.3), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-    m.position.set(0, 7.3, Z5 + 0.04); scene.add(m);
-  }
 
   // volumetric-looking light shafts under each ceiling lamp (additive, fades to the floor and near the camera)
   const shaftMat = new THREE.ShaderMaterial({
@@ -80,13 +62,13 @@ export function buildDecor(b, { X, H, Z0, Z5, dividers, doorways = dividers, roo
         vec3 n = normalize(normalMatrix * normal); vFacing = abs(dot(n, normalize(-mv.xyz)));
         gl_Position = projectionMatrix * mv; }`,
     fragmentShader: `varying vec3 vTint; varying float vY; varying float vCam; varying float vFacing;
-      void main(){ float a = pow(vY, 1.6) * 0.085 * smoothstep(1.5, 7.0, vCam) * smoothstep(0.0, 0.6, vFacing);
+      void main(){ float a = pow(vY, 1.8) * 0.2 * smoothstep(1.5, 9.0, vCam) * vFacing * vFacing;
         gl_FragColor = vec4(vTint * a, 1.0); }`,
   });
   const shafts = [];
   rooms.forEach((r, i) => {
-    const g = new THREE.CylinderGeometry(1, 1.9, 9.8, 4, 1, true).rotateY(Math.PI / 4).scale(2.6, 1, 0.75).translate(0, 4.95, r.lampZ);
-    const c = new THREE.Color(accents[i]).lerp(new THREE.Color(0xffffff), 0.35), n = g.attributes.position.count, a = new Float32Array(n * 3);
+    const g = new THREE.CylinderGeometry(1.1, 4.2, 8.2, 32, 1, true).translate(0, 4.1, r.lampZ);
+    const c = new THREE.Color(PALETTE[i].key).lerp(new THREE.Color(0xffffff), 0.12), n = g.attributes.position.count, a = new Float32Array(n * 3);
     for (let k = 0; k < n; k++) { a[k * 3] = c.r; a[k * 3 + 1] = c.g; a[k * 3 + 2] = c.b; }
     g.setAttribute('tint', new THREE.BufferAttribute(a, 3));
     shafts.push(g.index ? g.toNonIndexed() : g);

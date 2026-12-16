@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { LAW_NAMES } from './laws.js';
-import { MUT, makeStrain } from './mutations.js';
+import { POWERS, powerOf } from './mutations.js';
 
 const MAX_HELD = 3;
-const RANGE = 16;
+const RANGE = 16, NEAR = 0.07; // how far you can reach, and by how much you may miss (radians)
+const _s = new THREE.Sphere(), _d = new THREE.Vector3();
 export const HOME_TIME = 26; // seconds a stolen law stays in your hands before it slips home
 
 /** Aim with the reticle, take / give back laws. (Day 2 grows this into the full carry/spend loop.) */
@@ -15,18 +16,17 @@ export class LawSystem {
     this.held = []; this.spent = [];
     this.selected = 0;      // which carried card F uses (index into held)
     this.pick = 0;          // which of the target's laws LMB takes (index into its present laws)
-    this.strain = makeStrain();
-    this.known = new Set(); // mutations discovered this run
-    this.uses = 0; this.surges = 0;
+    this.known = new Set(); // powers used at least once
     this.target = null;
     this.hitPoint = new THREE.Vector3();
-    hud.slots(this.held, this.selected, new Set());
+    hud.slots(this.held, this.selected);
   }
 
   deny(msg) { this.hud.toast(msg); this.sfx?.deny(); }
 
   aim() {
     this.ray.setFromCamera({ x: 0, y: 0 }, this.camera);
+    this.ray.near = this.cam?.skip(this.ray.ray.direction) ?? 0;
     const hits = this.ray.intersectObjects(this.world.pickables, false);
     let obj = null;
     for (const h of hits) {
@@ -36,10 +36,29 @@ export class LawSystem {
       if (lo) { if (h.point.distanceTo(this.player.pos) <= RANGE) { obj = lo; this.hitPoint.copy(h.point); } }
       break;
     }
+    obj ??= this.near();
     if (this.target && this.target !== obj) this.target.hovered = false;
     this.target = obj;
     if (obj) obj.hovered = true;
     this.hud.setTarget(obj);
+  }
+
+  /** a near miss still counts: whatever is closest to the middle of the view, if it is worth a click and nothing is in the way */
+  near() {
+    const o = this.ray.ray.origin, d = this.ray.ray.direction, list = [];
+    for (const m of this.world.pickables) {
+      const lo = m.userData.lawObject; if (!lo || !m.visible || !(this.held.length || this.takeable(lo).length)) continue;
+      if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere(); _s.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld);
+      _d.subVectors(_s.center, o); const far = _d.length(); if (far < 0.3 || _s.center.distanceTo(this.player.pos) > RANGE) continue;
+      const off = Math.acos(Math.min(1, _d.dot(d) / far)), over = off - Math.atan(_s.radius * 0.6 / far), keep = lo === this.target ? 1.35 : 1; // what you have hold of doesn't flicker away
+      if (off < 1 && over < (m.userData.wide || NEAR) * keep) list.push({ lo, at: _s.center.clone(), score: Math.max(0, over) + off * 0.2 - (keep > 1 ? 0.02 : 0) });
+    }
+    list.sort((a, b) => a.score - b.score);
+    for (const c of list.slice(0, 2)) {
+      this.ray.set(o, _d.subVectors(c.at, o).normalize()); this.ray.near = this.cam?.skip(_d) ?? 0; const h = this.ray.intersectObjects(this.world.pickables, false).find((h) => h.object.visible);
+      if (h?.object.userData.lawObject === c.lo && h.point.distanceTo(this.player.pos) <= RANGE) { this.hitPoint.copy(h.point); return c.lo; }
+    }
+    return null;
   }
 
   /** the target's laws you could take now, in the order Tab cycles them */
@@ -50,10 +69,10 @@ export class LawSystem {
     const t = this.target;
     if (law < 0) return this.deny(t ? `${t.name} has nothing left to take` : 'Nothing in reach — aim at an object');
     if (!t) return this.deny('Nothing in reach — aim at an object');
-    if (this.held.length >= MAX_HELD) return this.deny('Hands full — carry at most three laws');
     if (!t.hasLaw(law)) return this.deny(`${t.name} has no ${LAW_NAMES[law]} to take`);
+    const shut = law === 1 && t.shut?.(); if (shut) return this.deny(shut);
     let pickpocket = false;
-    if (t.guard && law === 2) { // sight is a pickpocket: from behind, or right up close
+    if (t.guard && law > 0) { // sight and solidity are pickpocketed: from behind, or right up close
       const g = t.guard, dx = this.player.pos.x - g.group.position.x, dz = this.player.pos.z - g.group.position.z, d = Math.hypot(dx, dz);
       const facing = (-Math.sin(g.lookYaw) * dx - Math.cos(g.lookYaw) * dz) / Math.max(0.01, d);
       const inFront = facing > Math.cos(g.half + 0.25);
@@ -61,17 +80,35 @@ export class LawSystem {
       if (inFront && d > 4.5) return this.deny(`${t.name} is watching you. Get behind them, or right up close`);
       pickpocket = !inFront && !g.seeing;
     }
+    if (this.held.length >= MAX_HELD) { // hands full: the one nearest to slipping home goes, never one that holds the way open or that the thief stands inside
+      const old = this.held.filter((h) => !h.src.shut && !(h.law === 1 && this.player.inside(h.src.collider))).sort((x, y) => x.t - y.t)[0];
+      if (!old) return this.deny('Hands full. Use one first: F');
+      this.held.splice(this.held.indexOf(old), 1); old.src.give(old.law); this.sfx?.slip();
+    }
     t.take(law, this.hitPoint); this.fx?.burst(this.hitPoint, law, 30); this.fx?.stream(this.hitPoint, law); this.fx?.ribbon(this.hitPoint, this.fx.target, law); this.onSteal?.(t, law);
     this.sfx?.take(law); this.hud.pulse(law);
-    const mut = this.strain.of(law, t), m = MUT[mut];
-    this.held.push({ law, src: t, t: HOME_TIME, mut, left: m.charges || 1 });
-    this.selected = this.held.length - 1; this.pick = 0;
-    this.hud.toast(this.known.has(mut) ? `Took ${LAW_NAMES[law]} from ${t.name}: ${m.name}` : `Took ${LAW_NAMES[law]} from ${t.name}. It feels… ${m.hint}. Press F to find out`, 2600);
+    this.hold(law, t); this.hud.toast(`Took ${LAW_NAMES[law]} from ${t.name}. F: ${POWERS[powerOf(law)].verb}`, 2200);
     if (pickpocket) this.onStyle?.('Pickpocket', 100);
     this.refresh(); this.hud.setTarget(null); this.hud.setTarget(t, this.pickLaw());
   }
 
-  refresh() { this.selected = Math.min(this.selected, Math.max(0, this.held.length - 1)); this.hud.slots(this.held, this.selected, this.known); }
+  /** torn out of a keeper by hitting it: no aiming, no asking. returns the law, or -1 if there was nothing to take or no hand free */
+  rip(g, prefer) {
+    const t = g.obj, law = [prefer, 2, 0, 1].find((l) => t.hasLaw(l)); if (law === undefined || this.held.length >= MAX_HELD) return -1;
+    const at = t.worldCenter(this.hitPoint); t.take(law, at); this.fx?.burst(at, law, 46); this.fx?.stream(at, law); this.fx?.ribbon(at, this.fx.target, law); this.onSteal?.(t, law);
+    this.sfx?.take(law); this.hud.pulse(law); this.hold(law, t);
+    this.hud.toast(`Tore the ${LAW_NAMES[law]} out of ${t.name}. F: ${POWERS[powerOf(law)].verb}`, 2200); this.refresh();
+    return law;
+  }
+
+  hold(law, src) { const duration = HOME_TIME * (this.stay ?? 1); this.held.push({ law, src, duration, t: duration }); this.selected = this.held.length - 1; this.pick = 0; }
+  refresh() { this.selected = Math.min(this.selected, Math.max(0, this.held.length - 1)); this.hud.slots(this.held, this.selected); }
+  /** the card the selected one would fuse with: the next one of another law */
+  partner() { const h = this.held, n = h.length, s = this.selected; for (let i = 1; i < n; i++) if (h[(s + i) % n].law !== h[s].law) return (s + i) % n; return -1; }
+  /** somebody took a law back out of your hands (or off the ground it was spent on) */
+  restore(obj, law) { for (const list of [this.held, this.spent]) { const i = list.findIndex((h) => h.src === obj && h.law === law); if (i >= 0) list.splice(i, 1); } obj.give(law); this.refresh(); }
+  /** tear yourself loose: the law closest to slipping home anyway is the price. Returns it, or -1 */
+  lose() { if (!this.held.length) return -1; const h = this.held.reduce((a, b) => (b.t < a.t ? b : a)); this.restore(h.src, h.law); this.hud.pulse(h.law); this.sfx?.slip(); return h.law; }
 
   /** give a carried law back to the aimed object: its own law first, else the selected card's */
   give(law) {
@@ -125,36 +162,22 @@ export class LawSystem {
     if (changed || (this.hudT > 0.12 && this.held.length)) { this.hudT = 0; this.refresh(); }
   }
 
-  /** F: use the selected card's mutation. Carry three laws and it may surge into something else. */
-  use(idx = this.selected) {
-    const card = this.held[idx];
-    if (!card) return this.deny('You carry no laws. Steal one first');
-    let mut = card.mut, surge = false;
-    if (this.held.length >= 3 && Math.random() < (this.surgeChance ?? 0.25)) {
-      const others = Object.keys(MUT).filter((k) => k !== mut);
-      mut = others[Math.floor(Math.random() * others.length)]; surge = true; this.surges++;
-    }
-    if (!this.onUse?.(mut)) return this.deny(`${MUT[mut].name}: nothing happens here`);
-    this.uses++;
-    const m = MUT[mut], first = !this.known.has(mut);
-    this.known.add(mut);
-    if (surge) this.hud.surge(m, first); else if (first) this.hud.discover(m);
-    if (surge || first) this.onDiscover?.(m, surge);
-    else this.hud.toast(m.name, 1200);
-    this.sfx?.spend(m.law); this.hud.pulse(m.law); this.fx?.aura(this.player.pos, m.law);
-    card.left--;
-    if (card.left <= 0) { // used up: the law flies home
-      card.src.give(card.law); this.held.splice(idx, 1);
-      if (MUT[card.mut].charges) this.hud.toast(`${MUT[card.mut].name} spent. ${LAW_NAMES[card.law]} flew home to ${card.src.name}`, 2000);
-    }
-    this.spentCount = (this.spentCount || 0) + 1;
+  /** F: spend the selected law. G: spend two different ones together. Either way they fly home */
+  use(fuse = false) {
+    const a = this.held[this.selected]; if (!a) return this.deny('You carry no laws. Steal one first');
+    const b = fuse ? this.held[this.partner()] : null; if (fuse && !b) return this.deny(this.held.length > 1 ? 'Those are the same law. Steal a different one to fuse' : 'It takes two different laws to fuse');
+    const cards = b ? [a, b] : [a], id = powerOf(a.law, b?.law), m = POWERS[id];
+    if (cards.some((c) => c.law === 1 && this.player.inside(c.src.collider))) return this.deny('Step out of it first');
+    const why = this.onUse?.(id); if (why) return this.deny(why);
+    for (const c of cards) { if (!c.src.has[c.law]) c.src.give(c.law); const i = this.held.indexOf(c); if (i >= 0) this.held.splice(i, 1); this.hud.pulse(c.law); this.fx?.aura(this.player.pos, c.law); this.sfx?.spend(c.law); }
+    if (!this.known.has(id)) { this.known.add(id); this.hud.discover(m); this.onDiscover?.(m); } else this.hud.toast(m.name, 1200);
     this.refresh(); this.hud.setTarget(null); if (this.target) this.hud.setTarget(this.target, this.pickLaw());
     return true;
   }
-  spend() { return this.use(); }
 
   update(input) {
-    if (input.hit('KeyF')) this.use();
+    if (this.locked?.()) { if (this.target) { this.target.hovered = false; this.target = null; this.hud.setTarget(null); } return; }
+    if (input.hit('KeyF')) this.use(); else if (input.hit('KeyG')) this.use(true);
     for (let i = 0; i < 3; i++) {
       if (input.hit('Digit' + (i + 1)) && i < this.held.length) { this.selected = i; this.refresh(); }
     }
@@ -163,7 +186,7 @@ export class LawSystem {
     if (this.target !== before) this.pick = 0;
     if (input.hit('Tab')) this.pick++;
     if (this.target) this.hud.setTarget(this.target, this.pickLaw());
-    if (input.hit('Mouse0') || input.hit('KeyE')) this.take();
-    if (input.hit('Mouse2') || input.hit('KeyQ')) this.give();
+    if (input.hit('Mouse0') || input.hit('Enter')) this.take();
+    if (input.hit('KeyQ')) this.give();
   }
 }

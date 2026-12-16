@@ -8,6 +8,7 @@ export class Input {
     addEventListener('keydown', (e) => {
       if (e.repeat) return;
       this.keys.add(e.code); this.pressed.add(e.code);
+      if (e.code === 'Enter' && !this.locked && (!this.canLock || this.canLock())) this.lock();
       if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -17,9 +18,11 @@ export class Input {
       this.dx += e.movementX; this.dy += e.movementY;
     });
     addEventListener('mousedown', (e) => {
-      if (!this.locked) { if (this.canLock && !this.canLock()) return; this.lock(); return; }
-      this.pressed.add(e.button === 0 ? 'Mouse0' : e.button === 2 ? 'Mouse2' : 'Mouse1');
+      if (!this.locked) { if (e.target.closest?.('.sens, .guide')) return; if (this.canLock && !this.canLock()) return; this.lock(); return; }
+      const b = e.button === 0 ? 'Mouse0' : e.button === 2 ? 'Mouse2' : 'Mouse1';
+      this.pressed.add(b); this.keys.add(b);
     });
+    addEventListener('mouseup', (e) => this.keys.delete(e.button === 0 ? 'Mouse0' : e.button === 2 ? 'Mouse2' : 'Mouse1'));
     addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('wheel', (e) => { this.wheel += Math.sign(e.deltaY); }, { passive: true });
     document.addEventListener('pointerlockerror', () => this.onLockError?.());

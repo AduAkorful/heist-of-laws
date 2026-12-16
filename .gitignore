@@ -4,3 +4,4 @@ dist
 *.zip
 *.mp4
 .DS_Store
+.opengame/

@@ -23,7 +23,7 @@ export class Fx {
     this.pts = new THREE.Points(g, mat); this.pts.frustumCulled = false; this.pts.renderOrder = 5;
     scene.add(this.pts);
     this.geo = g;
-    this.colors = LAW_HEX.map((h) => new THREE.Color(h));
+    this.colors = LAW_HEX.map((h) => new THREE.Color(h)); this.stone = this.colors.push(new THREE.Color(0.045, 0.055, 0.07)) - 1;
   }
 
   emit(p, law, vx, vy, vz, size, life, grav) {
@@ -42,6 +42,14 @@ export class Fx {
       const a = Math.random() * 6.283, e = Math.random() * 2 - 0.6, s = 1.5 + Math.random() * 4.5;
       const up = law === 0 ? 2 + Math.random() * 3 : law === 1 ? -1 : 0.5;     // gravity drifts up, solidity falls as shards
       this.emit(p, law, Math.cos(a) * s, e * s * 0.5 + up, Math.sin(a) * s, 0.12 + Math.random() * (law === 1 ? 0.3 : 0.2), 0.6 + Math.random() * 0.9, law === 1 ? -9 : law === 0 ? 1.5 : 0);
+    }
+  }
+  /** stone dust thrown out low along the floor (out > 0), or trickling down off something (out = 0) */
+  dust(p, n = 12, out = 3, wide = 0.5) {
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * 6.283, s = out * (0.5 + Math.random() * 0.8), q = { x: p.x + Math.cos(a) * wide * Math.random(), y: p.y, z: p.z + Math.sin(a) * wide * Math.random() };
+      if (out && k % 3 === 0) this.emit(q, 1, Math.cos(a) * s, 1 + Math.random() * 3.4, Math.sin(a) * s, 0.06, 0.5 + Math.random() * 0.4, -11); // a chip
+      else this.emit(q, this.stone, Math.cos(a) * s, out ? 0.3 + Math.random() : -0.6, Math.sin(a) * s, out ? 1.6 + Math.random() * 1.6 : 0.16, out ? 0.7 + Math.random() * 0.7 : 1, out ? 0 : -5);
     }
   }
   /** the stolen law streams into the thief as a ribbon of motes */

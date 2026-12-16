@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { atmoPatch } from './atmosphere.js';
+import { castPatch } from './cast.js';
 
 export const LAW = { GRAVITY: 0, SOLIDITY: 1, SIGHT: 2 };
 export const LAW_NAMES = ['gravity', 'solidity', 'sight'];
@@ -24,9 +26,10 @@ export function createLawUniforms() {
  * law was taken, edged with that law's colour. Law colours also rim-light an object while it
  * still holds the law. Solidity-less surfaces additionally dither away (ghosted).
  */
-export function makeLawMaterial(params, uniforms) {
+export function makeLawMaterial(params, uniforms, figure = null) { // figure: a sculpted character's own uniforms (cast.js)
   const mat = new THREE.MeshStandardMaterial(params);
   mat.onBeforeCompile = (sh) => {
+    atmoPatch(sh, figure ? 0.7 : 1, 2); if (figure) castPatch(sh, figure);
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGreyPos;')
@@ -54,22 +57,27 @@ uniform vec3 uLawCol[3];`
     float d = distance(vGreyPos, uOrigin[i]);
     float r = uRadius[i];
     float m = 1.0 - smoothstep(r - 0.7, r, d);
-    greyAmt = max(greyAmt, m);
-    if (i == 1) ghost = m;
+    if (i == 1) ghost = m; ${figure ? 'else ' : ''}greyAmt = max(greyAmt, m);
     ringCol += uLawCol[i] * (m * (1.0 - m) * 4.0);
     rimCol += uLawCol[i] * uHas[i] * (1.0 - m);
   }
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  if (n < ghost * 0.62) discard;
+  if (n < ghost * ${figure ? '0.2' : '0.62'}) discard;
   float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
   vec3 grey = vec3(luma * 0.8 + 0.06);
   gl_FragColor.rgb = mix(gl_FragColor.rgb, grey, greyAmt * 0.96);
-  float fres = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 2.2);
-  gl_FragColor.rgb += rimCol * fres * (0.55 + uHover * 1.6) + ringCol * 1.8;
+${figure ? '  gl_FragColor.rgb *= 1.0 - 0.93 * gKey * (1.0 - uHas.z); // no sight: the flame is out\n' : ''}  float fres = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 2.2);
+${figure ? `  { // a keeper without its solidity is glass: dark and clear face on, bright along every edge, full of hairline cracks
+    vec3 cq = vGreyPos * 3.4; float cr = abs(sin(cq.x * 1.7 + cq.y + sin(cq.z * 2.1 + cq.y * 1.3)) * sin(cq.y * 1.4 - cq.z * 1.9 + sin(cq.x * 2.6)));
+    vec3 gl = vec3(0.05, 0.075, 0.09) + luma * vec3(0.3, 0.36, 0.4) + vec3(0.75, 0.95, 1.1) * (pow(fres, 0.7) * 0.9 + smoothstep(0.035, 0.0, cr) * 0.35) + vec3(1.0, 0.72, 0.25) * pow(0.5 + 0.5 * sin(vGreyPos.y * 2.2 - uAT * 2.6), 24.0) * 0.3;
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, gl, ghost); }
+` : ''}  // a law still at home runs through the thing that holds it: thin bands of its colour climbing the surface
+  float band = pow(0.5 + 0.5 * sin(vGreyPos.y * 3.1 - uAT * 1.7 + sin(vGreyPos.x * 1.3 + vGreyPos.z * 1.3) * 0.5), 110.0);
+  gl_FragColor.rgb += rimCol * (fres * (${figure ? 0.05 : 0.1} + uHover * ${figure ? '0.9' : '1.6'}) + band * (${figure ? 0.05 : 0.11} + uHover * 0.5)) + ringCol * 2.4;
 }`
       );
   };
-  mat.customProgramCacheKey = () => 'lawmat-v1';
+  mat.customProgramCacheKey = () => (figure ? 'lawfig-v5' : 'lawmat-v3');
   return mat;
 }
 

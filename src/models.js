@@ -76,9 +76,10 @@ export const PROPS = {
     }
     return { brass: merge(parts.map(ni)) };
   },
-  gate([w, h, d]) {
-    const parts = [rbox(w, h, d * 0.6, 0.05), rbox(w, 0.3, d + 0.2, 0.04).translate(0, h / 2 - 0.15, 0), rbox(w, 0.3, d + 0.2, 0.04).translate(0, -h / 2 + 0.15, 0)];
-    for (let x = -w / 2 + 1; x < w / 2; x += 2) parts.push(rbox(0.32, h, d + 0.2, 0.05).translate(x, 0, 0));
+  gate([w, h, d]) { // a portcullis: bars you can see through
+    const parts = [];
+    for (let x = -w / 2 + 0.5; x < w / 2; x += 1.53) parts.push(rbox(0.17, h, 0.2, 0.03).translate(x, 0, 0), new THREE.ConeGeometry(0.13, 0.35, 4).rotateX(Math.PI).translate(x, -h / 2 + 0.16, 0));
+    for (let y = -h / 2 + 0.9; y < h / 2; y += 2.4) parts.push(rbox(w, 0.16, d * 0.42, 0.03).translate(0, y, 0));
     return { brass: merge(parts.map(ni)) };
   },
   panel([w, h, d]) {
@@ -97,13 +98,13 @@ export const PROPS = {
  * `materialFor(role)` supplies 'body' (vertex-coloured; skinning is automatic) and 'glow' materials.
  * Front is -z. The head bone sits at y 1.72 (guards turn it to look; their vision cone hangs off it).
  */
-export const BONES = ['root', 'hips', 'spine', 'chest', 'head', 'thighL', 'shinL', 'thighR', 'shinR', 'armL', 'foreL', 'armR', 'foreR', 'cape'];
+export const BONES = ['root', 'hips', 'spine', 'chest', 'head', 'thighL', 'shinL', 'thighR', 'shinR', 'armL', 'foreL', 'armR', 'foreR', 'cape', 'footL', 'footR'];
 export const B = Object.fromEntries(BONES.map((n, i) => [n, i]));
 export const REST = { // [parent, x, y, z] (local offsets)
   root: [null, 0, 0, 0], hips: ['root', 0, 0.95, 0], spine: ['hips', 0, 0.2, 0], chest: ['spine', 0, 0.27, 0], head: ['chest', 0, 0.3, 0],
   thighL: ['hips', -0.11, -0.04, 0], shinL: ['thighL', 0, -0.43, 0], thighR: ['hips', 0.11, -0.04, 0], shinR: ['thighR', 0, -0.43, 0],
   armL: ['chest', -0.25, 0.16, 0], foreL: ['armL', 0, -0.29, 0], armR: ['chest', 0.25, 0.16, 0], foreR: ['armR', 0, -0.29, 0],
-  cape: ['chest', 0, 0.17, 0.15],
+  cape: ['chest', 0, 0.17, 0.15], footL: ['shinL', 0, -0.4, 0], footR: ['shinR', 0, -0.4, 0],
 };
 // absolute rest position of each bone (for authoring parts in model space)
 export const ABS = {};
@@ -209,53 +210,93 @@ export function buildHumanoid({ kind = 'thief', coat, trim = 0xc89b3c, skin = 0x
   return Object.assign(rig, { head, eye, pendant, meshes, bodyMeshes: [mesh] });
 }
 
+// aiming at a figure tests one body-sized box: testing every skinned triangle cost 2 ms a frame, and this is kinder to aim at
+const BODY = new THREE.Box3(new THREE.Vector3(-0.45, 0, -0.4), new THREE.Vector3(0.45, 2.15, 0.4)), _inv = new THREE.Matrix4(), _ray = new THREE.Ray(), _hit = new THREE.Vector3();
+function bodyRay(root, object, rc, hits) {
+  _ray.copy(rc.ray).applyMatrix4(_inv.copy(root.matrixWorld).invert());
+  if (!_ray.intersectBox(BODY, _hit)) return;
+  const point = _hit.clone().applyMatrix4(root.matrixWorld), distance = rc.ray.origin.distanceTo(point);
+  if (distance >= rc.near && distance <= rc.far) hits.push({ distance, point, object });
+}
+
 /**
  * A skeleton (BONES / REST) shared by one or more SkinnedMeshes: `groups` = [{ parts, mat, shadow? }],
- * each group's parts merged into one mesh (one draw call). Returns { root, bone, skinned, animate, phase }.
+ * each group's parts merged into one mesh (one draw call), or `geo` ready-made. `fit` = { rest, inverses } puts the
+ * same skeleton on a body of other proportions (cast.js). Returns { root, bone, skinned, animate, phase }.
  */
-export function makeRig(groups) {
+export function makeRig(groups, fit = null) {
+  const rest = fit?.rest ?? REST;
   const root = new THREE.Group();
-  const bones = BONES.map((n) => { const b = new THREE.Bone(); b.name = n; const [, x, y, z] = REST[n]; b.position.set(x, y, z); return b; });
-  BONES.forEach((n, i) => { const p = REST[n][0]; if (p) bones[B[p]].add(bones[i]); });
-  const skinned = groups.map((g) => { const m = new THREE.SkinnedMesh(mergeGeometries(g.parts, false), g.mat); m.castShadow = g.shadow !== false; m.frustumCulled = false; root.add(m); return m; });
+  const bones = BONES.map((n) => { const b = new THREE.Bone(); b.name = n; const [, x, y, z] = rest[n]; b.position.set(x, y, z); return b; });
+  BONES.forEach((n, i) => { const p = rest[n][0]; if (p) bones[B[p]].add(bones[i]); });
+  const skinned = groups.map((g) => { const m = new THREE.SkinnedMesh(g.geo ?? mergeGeometries(g.parts, false), g.mat); m.castShadow = g.shadow !== false; m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 2.6); root.add(m); return m; }); // a fixed sphere: cheap to test, roomy enough for any pose
+  skinned.forEach((m, i) => { m.raycast = i ? () => {} : (rc, hits) => bodyRay(root, m, rc, hits); });
   skinned[0].add(bones[0]);
   root.updateMatrixWorld(true);
-  const skeleton = new THREE.Skeleton(bones);
+  const skeleton = new THREE.Skeleton(bones, fit?.inverses.map((m) => m.clone()));
   for (const m of skinned) m.bind(skeleton, skinned[0].matrixWorld.clone());
   const bone = Object.fromEntries(BONES.map((n, i) => [n, bones[i]]));
-  let t = 0;
+  let t = 0, go = 0, run = 0, air = 0, skid = 0;
+  // legs are solved backwards from where each foot should be, so a planted foot stays planted
+  const V2 = ([, , y, z]) => [Math.hypot(y, z), Math.atan2(-z, -y)], [L1, A1] = V2(rest.shinL), [L2, A2] = V2(rest.footL), LEG = L1 + L2;
+  const hipY = rest.hips[2] + rest.thighL[2], ankle = hipY + rest.shinL[2] + rest.footL[2], restF = -(rest.thighL[3] + rest.shinL[3] + rest.footL[3]), size = LEG / 0.84;
+  const ease = (x) => x * x * (3 - 2 * x), mix = THREE.MathUtils.lerp, clamp = THREE.MathUtils.clamp, lerpTo = (rate, dt) => 1 - Math.exp(-dt * rate);
+  const foot = { f: 0, h: 0, p: 0 };
+  /** where a foot is at `c` (0..1) of its stride: f ahead of the hip, h off the floor, p toes up. On the floor for the first `duty` */
+  function stepAt(c, reach, duty, r) {
+    const front = reach * 0.45, back = front - reach;
+    if (c < duty) { const u = c / duty, off = ease(clamp((u - 0.55) / 0.45, 0, 1)); foot.f = front - reach * u; foot.h = off * (0.09 + r * 0.05); foot.p = -off * (0.5 + r * 0.25) + (1 - Math.min(1, u * 6)) * 0.14; return; }
+    const u = (c - duty) / (1 - duty), m = -reach * (0.5 + r * 0.4), u2 = u * u, u3 = u2 * u; // leaves and lands already moving with the floor
+    foot.f = back * (2 * u3 - 3 * u2 + 1) + front * (3 * u2 - 2 * u3) + m * (u3 - 2 * u2 + u) + m * 0.5 * (u3 - u2);
+    foot.h = (0.09 + r * 0.05) * (1 - u) ** 3 + (0.13 + r * 0.27) * Math.sin(Math.PI * u ** 0.85);
+    foot.p = mix(-(0.5 + r * 0.25), 0.14, ease(u)) - Math.sin(Math.PI * u) * r * 0.5;
+  }
+  function leg(S, hy, w, up) { // w: how much the air pose has taken over; up: rising or falling
+    const f = foot.f + restF + rest.thighL[3], d = hy - ankle - foot.h, D = clamp(Math.hypot(f, d), Math.abs(L1 - L2) + 0.05, LEG - 0.004);
+    const al = Math.atan2(f, d), be = Math.acos(clamp((L1 * L1 + D * D - L2 * L2) / (2 * L1 * D), -1, 1)), kn = Math.PI - Math.acos(clamp((L1 * L1 + L2 * L2 - D * D) / (2 * L1 * L2), -1, 1));
+    const left = S === 'L', th = al + be - A1, sh = al + be - kn - A2 - th;
+    const T = mix(th, left ? 0.5 + up * 0.4 : 0.12 + up * 0.12, w), H = mix(sh, left ? -0.85 - up * 0.45 : -0.6 - up * 0.25, w);
+    bone['thigh' + S].rotation.x = T; bone['shin' + S].rotation.x = H; bone['foot' + S].rotation.x = mix(foot.p - T - H, -0.35 - up * 0.25, w);
+  }
   const api = {
     root, bone, bones: bone, skinned, torso: bone.chest,
     phase: 0,
     animate(dt, speed, airborne = false, o = {}) {
       t += dt;
-      const crouch = o.crouch || 0, land = o.land || 0, alert = o.alert || 0, startle = o.startle || 0, scan = o.scan || 0;
-      const a = airborne ? 0 : Math.min(1, speed / 2.6), r = airborne ? 0 : THREE.MathUtils.clamp((speed - 4.2) / 3, 0, 1);
-      // stride length grows with speed (walk ~1.3 m, sprint ~2.2 m per cycle); crouched steps are short
-      const strideLen = (1.25 + r * 0.95) * (1 - crouch * 0.35);
-      this.phase += dt * speed * (Math.PI * 2) / strideLen;
-      const ph = this.phase, s = Math.sin(ph), c2 = Math.cos(ph), k = (x) => Math.max(0, x);
-      const swing = (0.42 + r * 0.38) * (1 - crouch * 0.3), idle = 1 - a;
-      // legs: thigh swings; knee flexes on the back-swing and through the passing position
-      const bendL = k(Math.sin(ph - 1.2)), bendR = k(Math.sin(ph + Math.PI - 1.2));
-      bone.thighL.rotation.x = s * swing * a + crouch * 1.0; bone.thighR.rotation.x = -s * swing * a + crouch * 1.0;
-      bone.shinL.rotation.x = -bendL * (0.7 + r * 0.9) * a - 0.06 * a - crouch * 1.6;
-      bone.shinR.rotation.x = -bendR * (0.7 + r * 0.9) * a - 0.06 * a - crouch * 1.6;
+      // everything eases from pose to pose: nothing snaps when you start, stop, jump or land
+      air += ((airborne ? 1 : 0) - air) * lerpTo(airborne ? 13 : 17, dt); if (dt === 0) air = airborne ? 1 : 0;
+      go += (Math.min(1, speed / 1.1) - go) * lerpTo(14, dt); run += (clamp((speed - 3.4) / 3.6, 0, 1) - run) * lerpTo(10, dt);
+      skid += ((o.slide ? 1 : 0) - skid) * lerpTo(12, dt);
+      const crouch = (o.crouch || 0) * (1 - skid), land = (o.land || 0) * (1 - air), alert = o.alert || 0, startle = o.startle || 0, scan = o.scan || 0, drive = o.drive || 0;
+      const a = go * (1 - air) * (1 - skid), r = run, up = clamp((o.vy ?? 0) / 6, -1, 1);
+      // longer strides, not faster legs, as speed grows; feet stay down for less of each one
+      const stride = (0.75 + 0.36 * speed) * size, duty = Math.min(0.6, 0.98 * LEG / stride);
+      this.phase += dt * speed * (airborne ? 0.25 : 1) * (Math.PI * 2) / stride; this.stride = stride;
+      const ph = this.phase, s = Math.sin(ph), k = (x) => Math.max(0, x), idle = (1 - a) * (1 - air);
+      const cyc = ph / (Math.PI * 2) - 0.25, mid = Math.cos((cyc * 2 - duty) * Math.PI * 2); // mid: 1 with a foot straight below, -1 between
+      const bob = mix(0.022, -0.04, r) * mid * a;
+      const drop = (0.035 + 0.06 * r) * a * size + crouch * 0.27 + land * 0.22 + skid * 0.5 + 0.012 * idle;
+      bone.hips.position.y = rest.hips[2] + bob - drop + startle * 0.04;
+      for (const S of ['L', 'R']) {
+        const c = cyc + (S === 'L' ? 0 : 0.5); stepAt(c - Math.floor(c), stride * duty, duty, r);
+        const still = S === 'L' ? 0.05 : -0.05; // at rest one foot stands a little ahead
+        foot.f = mix(mix(still, foot.f, go), S === 'L' ? 0.72 : 0.28, skid); foot.h = mix(foot.h * go, S === 'L' ? 0.02 : 0.1, skid); foot.p = mix(foot.p * go, 0.5, skid);
+        leg(S, hipY + bob - drop + startle * 0.04, air, up);
+      }
       // arms counter-swing; sprinting pumps with bent elbows; crouched arms come forward for balance
-      const pump = 0.4 + r * 0.55 + alert * 0.25;
-      bone.armL.rotation.x = -s * pump * a + crouch * 0.45; bone.armR.rotation.x = s * pump * a + crouch * 0.45;
+      const pump = 0.34 + r * 0.5 + alert * 0.25;
+      const set = (0.1 + r * 0.22) * a; // elbows ride behind the ribs
+      bone.armL.rotation.x = -s * pump * a + crouch * 0.45 - set; bone.armR.rotation.x = s * pump * a + crouch * 0.45 - set;
       bone.armL.rotation.z = -0.06 - 0.05 * idle - crouch * 0.12; bone.armR.rotation.z = 0.06 + 0.05 * idle + crouch * 0.12;
-      bone.foreL.rotation.x = 0.15 + (0.2 + r * 1.0) * a + k(-s) * 0.3 * a + crouch * 0.5;
-      bone.foreR.rotation.x = 0.15 + (0.2 + r * 1.0) * a + k(s) * 0.3 * a + crouch * 0.5;
-      // body: lean into speed, twist with the stride, roll into turns, bob twice per stride
-      bone.spine.rotation.x = -(0.05 * a + 0.24 * r + 0.12 * alert * a + 0.42 * crouch) + startle * 0.28;
-      bone.spine.rotation.y = s * (0.07 + r * 0.06) * a;
-      bone.spine.rotation.z = THREE.MathUtils.clamp(o.lean || 0, -0.3, 0.3);
-      const bob = Math.abs(c2) * (0.04 + r * 0.05) * a;
-      bone.hips.position.y = REST.hips[2] + bob - 0.03 * a - crouch * 0.27 - land * 0.13 + startle * 0.04;
+      bone.foreL.rotation.x = 0.15 + (0.25 + r * 1.2) * a + k(-s) * 0.45 * a + crouch * 0.5;
+      bone.foreR.rotation.x = 0.15 + (0.25 + r * 1.2) * a + k(s) * 0.45 * a + crouch * 0.5;
+      // body: lean into speed and into every push-off, sit back to brake, twist with the stride, roll into turns
+      bone.spine.rotation.x = -(0.05 * a + 0.32 * r * a + 0.12 * alert * a + 0.42 * crouch + 0.25 * land + drive) + startle * 0.28 + skid * 0.3;
+      bone.spine.rotation.y = s * (0.08 + r * 0.1) * a;
+      bone.spine.rotation.z = clamp(o.lean || 0, -0.3, 0.3);
       bone.hips.rotation.y = -s * 0.1 * a;                     // pelvis rotates against the shoulders
-      bone.hips.rotation.z = c2 * 0.04 * a;
-      if (land > 0) { bone.thighL.rotation.x += land * 0.6; bone.thighR.rotation.x += land * 0.6; bone.shinL.rotation.x -= land * 1.1; bone.shinR.rotation.x -= land * 1.1; bone.spine.rotation.x -= land * 0.25; }
+      bone.hips.rotation.z = Math.cos(ph) * 0.03 * a;
+      if (skid > 0.01) { bone.armR.rotation.x = mix(bone.armR.rotation.x, -0.9, skid); bone.armR.rotation.z = mix(bone.armR.rotation.z, 0.5, skid); bone.armL.rotation.x = mix(bone.armL.rotation.x, 0.7, skid); bone.armL.rotation.z = mix(bone.armL.rotation.z, -0.4, skid); }
       // idle: breathing and a slow weight shift
       bone.chest.rotation.x = Math.sin(t * 1.7) * 0.025 * idle;
       bone.chest.scale.setScalar(1 + Math.sin(t * 1.7) * 0.012 * idle);
@@ -276,16 +317,26 @@ export function makeRig(groups) {
         bone.armL.rotation.z -= startle * 0.5; bone.armR.rotation.z += startle * 0.5;
         bone.foreL.rotation.x += startle * 0.8; bone.foreR.rotation.x += startle * 0.8;
       }
-      if (airborne) { // rising: knees tucked, arms up; falling: legs reach down, arms out for balance
-        const up = THREE.MathUtils.clamp((o.vy ?? 0) / 6, -1, 1);
-        bone.thighL.rotation.x = 0.35 + up * 0.35; bone.thighR.rotation.x = 0.05 + up * 0.25;
-        bone.shinL.rotation.x = -0.6 - up * 0.45; bone.shinR.rotation.x = -0.35 - up * 0.3;
-        bone.armL.rotation.z = -0.7 - Math.sin(t * 9) * 0.2 * (1 - up) - up * 0.2; bone.armR.rotation.z = 0.7 + Math.sin(t * 9 + 1) * 0.2 * (1 - up) + up * 0.2;
-        bone.armL.rotation.x = 0.3 + up * 0.6; bone.armR.rotation.x = 0.3 + up * 0.6;
-        bone.spine.rotation.x = -0.08 + up * 0.08;
+      if (air > 0.001) { // rising: knees tucked, arms up; falling: legs reach down, arms out for balance
+        const B = (b, ax, v) => { bone[b].rotation[ax] = mix(bone[b].rotation[ax], v, air); }, w = Math.sin(t * 9) * 0.14 * k(-up);
+        B('armL', 'z', -0.7 - w - up * 0.15); B('armR', 'z', 0.7 + w + up * 0.15); B('armL', 'x', 0.3 + up * 0.6); B('armR', 'x', 0.1 + up * 0.35);
+        B('foreL', 'x', 0.45); B('foreR', 'x', 0.45); B('spine', 'x', -0.12 + up * 0.06 - drive * 0.5);
+      }
+      const P = (b, ax, v, k) => { bone[b].rotation[ax] = mix(bone[b].rotation[ax], v, k); };
+      if (o.sweep > 0.01) { // flat out: low, arms thrown back like folded wings
+        const w = o.sweep * a, f = Math.sin(t * 11) * 0.05;
+        P('armL', 'x', -1.05 + s * 0.12 + f, w); P('armR', 'x', -1.05 - s * 0.12 - f, w); P('armL', 'z', -0.5, w); P('armR', 'z', 0.5, w); P('foreL', 'x', 0.2, w); P('foreR', 'x', 0.2, w); bone.spine.rotation.x -= 0.16 * w; bone.head.rotation.x += 0.16 * w;
+      }
+      if (o.tuck) for (const S of ['L', 'R']) { bone['thigh' + S].rotation.x = mix(bone['thigh' + S].rotation.x, 1.5, 0.8); bone['shin' + S].rotation.x = mix(bone['shin' + S].rotation.x, -1.9, 0.8); P('arm' + S, 'x', 1.0, 0.7); P('fore' + S, 'x', 1.5, 0.7); }
+      if (o.dive > 0.01) { // an arrow: hands first, legs streaming
+        const k2 = o.dive; P('armL', 'x', 2.75, k2); P('armR', 'x', 2.75, k2); P('armL', 'z', -0.12, k2); P('armR', 'z', 0.12, k2); P('foreL', 'x', 0.15, k2); P('foreR', 'x', 0.15, k2); P('spine', 'x', 0.1, k2); P('head', 'x', 0.5, k2);
+        for (const S of ['L', 'R']) { P('thigh' + S, 'x', S === 'L' ? -0.1 : 0.12, k2); P('shin' + S, 'x', -0.25, k2); P('foot' + S, 'x', -0.7, k2); }
+      }
+      if (o.hang > 0.01) { // hung by one hand, legs trailing the swing
+        const h = o.hang, sw = Math.sin(t * 3) * 0.08; P('armR', 'x', 2.95, h); P('armR', 'z', 0.1, h); P('foreR', 'x', 0.1, h); P('armL', 'x', -0.35, h); P('armL', 'z', -0.75, h); P('thighL', 'x', 0.75 + sw, h); P('shinL', 'x', -1.15, h); P('thighR', 'x', 0.05 - sw, h); P('shinR', 'x', -0.4, h);
       }
       // cape trails behind with speed and flutters
-      bone.cape.rotation.x = -bone.spine.rotation.x * 0.8 - (0.06 + Math.min(1, speed / 8) * 0.3 + (airborne ? 0.35 : 0)) - Math.sin(t * 7 + ph * 0.5) * 0.05 * (a + (airborne ? 1 : 0)) - crouch * 0.1;
+      bone.cape.rotation.x = -bone.spine.rotation.x * 0.8 - (0.06 + Math.min(1, speed / 8) * 0.3 + air * 0.35) - Math.sin(t * 7 + ph * 0.5) * 0.05 * (a + air) - crouch * 0.1;
       bone.cape.rotation.z = -bone.spine.rotation.z * 0.6 + Math.sin(t * 2.3) * 0.03;
     },
   };
